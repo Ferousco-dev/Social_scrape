@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/header-logo.svg" alt="Social Scrape logo with Muse badge" width="180">
+</p>
+
 <h1 align="center">social scrape</h1>
 
 <p align="center">
