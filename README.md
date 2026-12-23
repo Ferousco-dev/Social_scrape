@@ -20,16 +20,26 @@ the Worker proxy, and attaches it in chat.
 
 ## MCP tools
 
-- `extract_media { url }` returns platform, title, author, thumbnail, direct
-  media URLs with type, and honest notes when a platform blocks extraction.
-- `download_media { url }` same, plus a proxied `download_url` per media item.
+- `extract_media { url, quality? }` returns platform, title, author, thumbnail,
+  direct media URLs with type, `formats` variants per media item when known
+  (url, width, height, bitrate, label, selected flag), and honest notes when a
+  platform blocks extraction.
+- `download_media { url, quality? }` same, plus a proxied `download_url` per
+  media item pointing at the selected quality.
+- `list_formats { url }` variants only, no download.
+
+Quality: `best` (default), `smallest`, or a target `1080` / `720` / `480` /
+`360` (numeric height also accepted). Numeric targets match the short side, so
+720 means 720x1280 portrait or 1280x720 landscape; closest at or below wins,
+else the lowest above. X variants come from syndication/FxTwitter format lists;
+TikTok variants are labelled by bitrate when the CDN URL carries it.
 
 ## Supported platforms
 
 TikTok (public oEmbed plus page parse for playAddr), X/Twitter (oEmbed, then
 public fallbacks in order: Twitter syndication endpoint with computed token,
 FxTwitter API, VxTwitter API, then page parse for video variants and images;
-mp4 variants sorted by bitrate, media from video.twimg.com / pbs.twimg.com), LinkedIn, Instagram, Facebook,
+all mp4 variants kept as formats, sorted by bitrate, media from video.twimg.com / pbs.twimg.com), LinkedIn, Instagram, Facebook,
 Threads, Pinterest (og:video / og:image / twitter:player:stream meta parse),
 YouTube (metadata and thumbnail only, no stream extraction).
 

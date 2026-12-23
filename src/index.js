@@ -132,6 +132,85 @@ function bestMp4Variants(variants) {
     .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
 }
 
+// --- Quality / formats ---
+export function normalizeQuality(q) {
+  if (q === undefined || q === null || q === "") return "best";
+  if (typeof q === "number" && Number.isFinite(q) && q > 0) return Math.round(q);
+  const s = String(q).trim().toLowerCase().replace(/p$/, "");
+  if (s === "best" || s === "highest" || s === "max") return "best";
+  if (s === "smallest" || s === "lowest" || s === "min") return "smallest";
+  const n = Number(s);
+  if (Number.isFinite(n) && n > 0) return Math.round(n);
+  return "best";
+}
+
+export function dimsFromUrl(raw) {
+  try {
+    const u = new URL(raw);
+    const m = u.pathname.match(/\/(\d{2,5})x(\d{2,5})\//);
+    const bt = u.searchParams.get("bt");
+    return {
+      ...(m ? { width: Number(m[1]), height: Number(m[2]) } : {}),
+      ...(bt && /^\d+$/.test(bt) ? { bitrate: Number(bt) * 1000 } : {}),
+    };
+  } catch { return {}; }
+}
+
+export function makeVariant(raw) {
+  if (!raw || !raw.url) return null;
+  const fromUrl = dimsFromUrl(raw.url);
+  const width = raw.width || fromUrl.width || null;
+  const height = raw.height || fromUrl.height || null;
+  const bitrate = raw.bitrate || fromUrl.bitrate || null;
+  const label = width && height ? `${width}x${height}` : bitrate ? `${Math.round(bitrate / 1000)}kbps` : raw.label || null;
+  return {
+    url: raw.url, type: raw.type || "video",
+    ...(width ? { width } : {}), ...(height ? { height } : {}),
+    ...(bitrate ? { bitrate } : {}),
+    ...(raw.size ? { size: raw.size } : {}),
+    ...(label ? { label } : {}),
+  };
+}
+
+// "p" value: short side, so 720 means 720x1280 portrait and 1280x720 landscape.
+function variantP(v) {
+  if (v.width && v.height) return Math.min(v.width, v.height);
+  return v.height || v.width || null;
+}
+function variantScore(v) {
+  const p = variantP(v);
+  return (p || 0) * 1e9 + (v.bitrate || 0);
+}
+
+export function selectVariant(formats, quality) {
+  const list = (formats || []).filter(Boolean);
+  if (!list.length) return null;
+  const q = normalizeQuality(quality);
+  const sorted = [...list].sort((a, b) => variantScore(b) - variantScore(a));
+  if (q === "best") return sorted[0];
+  if (q === "smallest") return sorted[sorted.length - 1];
+  const withP = sorted.filter((v) => variantP(v));
+  if (!withP.length) return sorted[0];
+  const atOrBelow = withP.filter((v) => variantP(v) <= q);
+  if (atOrBelow.length) return atOrBelow[0];
+  return withP[withP.length - 1];
+}
+
+export function applyQuality(item, quality) {
+  const formats = (item.formats && item.formats.length ? item.formats : [makeVariant(item)]).filter(Boolean);
+  const selected = selectVariant(formats, quality) || formats[0];
+  if (!selected) return item;
+  return {
+    ...item,
+    url: selected.url,
+    ...(selected.label ? { quality: selected.label } : {}),
+    ...(selected.width ? { width: selected.width } : {}),
+    ...(selected.height ? { height: selected.height } : {}),
+    ...(selected.bitrate ? { bitrate: selected.bitrate } : {}),
+    formats: formats.map((f) => ({ ...f, selected: f.url === selected.url })),
+  };
+}
+
 export function parseSyndication(data) {
   const out = { title: null, author: null, thumbnail: null, media: [] };
   if (!data || typeof data !== "object") return out;
@@ -141,7 +220,8 @@ export function parseSyndication(data) {
     if (item.type === "video" || item.type === "animated_gif") {
       const variants = bestMp4Variants(item.video_info?.variants);
       if (variants.length) {
-        out.media.push({ url: variants[0].url, type: "video", quality: variants[0].bitrate ? `${Math.round(variants[0].bitrate / 1000)}kbps` : undefined });
+        const formats = variants.map((v) => makeVariant({ url: v.url, bitrate: v.bitrate })).filter(Boolean);
+        out.media.push({ url: formats[0].url, type: "video", quality: formats[0].label, formats });
         out.thumbnail = out.thumbnail || item.media_url_https || null;
       }
     } else if (item.media_url_https) {
@@ -151,7 +231,10 @@ export function parseSyndication(data) {
   }
   if (!out.media.length && data.video?.variants) {
     const variants = bestMp4Variants(data.video.variants);
-    if (variants.length) out.media.push({ url: variants[0].url, type: "video", quality: variants[0].bitrate ? `${Math.round(variants[0].bitrate / 1000)}kbps` : undefined });
+    if (variants.length) {
+      const formats = variants.map((v) => makeVariant({ url: v.url, bitrate: v.bitrate })).filter(Boolean);
+      out.media.push({ url: formats[0].url, type: "video", quality: formats[0].label, formats });
+    }
   }
   for (const photo of data.photos || []) {
     const url = typeof photo === "string" ? photo : photo.url;
@@ -169,7 +252,13 @@ export function parseFxTwitter(data) {
   out.author = tweet.author?.name || tweet.author?.screen_name || null;
   const media = tweet.media || {};
   for (const v of media.videos || []) {
-    if (v.url) out.media.push({ url: v.url, type: "video", quality: v.width && v.height ? `${v.width}x${v.height}` : undefined });
+    const rawFormats = (v.formats || v.variants || []).filter((f) => f && f.url && !String(f.url).includes(".m3u8") && (!f.container || f.container === "mp4"));
+    let formats = rawFormats.map((f) => makeVariant({ url: f.url, bitrate: f.bitrate, width: f.width, height: f.height })).filter(Boolean);
+    if (v.url && !formats.some((f) => f.url === v.url)) {
+      formats.push(makeVariant({ url: v.url, width: v.width, height: v.height, bitrate: v.bitrate }));
+    }
+    formats = formats.filter(Boolean).sort((a, b) => variantScore(b) - variantScore(a));
+    if (formats.length) out.media.push({ url: formats[0].url, type: "video", quality: formats[0].label, formats });
     out.thumbnail = out.thumbnail || v.thumbnail_url || null;
   }
   for (const ph of media.photos || []) {
@@ -179,7 +268,9 @@ export function parseFxTwitter(data) {
   if (!out.media.length) {
     for (const item of media.all || []) {
       if (!item.url) continue;
-      out.media.push({ url: item.url, type: item.type === "photo" ? "image" : "video" });
+      const rawFormats = (item.formats || []).filter((f) => f && f.url && !String(f.url).includes(".m3u8"));
+      const formats = rawFormats.map((f) => makeVariant({ url: f.url, bitrate: f.bitrate, width: f.width, height: f.height })).filter(Boolean);
+      out.media.push({ url: item.url, type: item.type === "photo" ? "image" : "video", ...(formats.length ? { formats } : {}) });
       out.thumbnail = out.thumbnail || item.thumbnail_url || null;
     }
   }
@@ -194,7 +285,8 @@ export function parseVxTwitter(data) {
   for (const item of data.media_extended || []) {
     if (!item.url) continue;
     const type = item.type === "image" ? "image" : "video";
-    out.media.push({ url: item.url, type, quality: item.size?.width && item.size?.height ? `${item.size.width}x${item.size.height}` : undefined });
+    const variant = makeVariant({ url: item.url, type, width: item.size?.width, height: item.size?.height });
+    out.media.push({ url: item.url, type, quality: variant?.label, formats: variant ? [variant] : undefined });
     out.thumbnail = out.thumbnail || item.thumbnail_url || (type === "image" ? item.url : null);
   }
   if (!out.media.length) {
@@ -241,17 +333,25 @@ async function tryXFallbacks(input, notes) {
   return null;
 }
 
-export async function extractMedia(rawUrl, origin) {
+export async function extractMedia(rawUrl, origin, quality) {
+  const q = normalizeQuality(quality);
   const input = assertSafeUrl(rawUrl);
   const platform = detectPlatform(input.hostname);
   const notes = [];
   let title = null, author = null, thumbnail = null;
   const media = new Map();
-  const addMedia = (url, type, quality) => {
-    if (!url) return;
+  const addMedia = (url, type, qualityLabel, formats) => {
+    const item = url && typeof url === "object" ? url : null;
+    const rawUrl2 = item ? item.url : url;
+    if (!rawUrl2) return;
     try {
-      const u = assertSafeUrl(unescapeUrl(String(url)));
-      if (!media.has(u.href)) media.set(u.href, { url: u.href, type, ...(quality ? { quality } : {}) });
+      const u = assertSafeUrl(unescapeUrl(String(rawUrl2)));
+      const fmts = (item?.formats || formats || []).map((f) => {
+        try { return { ...f, url: assertSafeUrl(unescapeUrl(String(f.url))).href }; } catch { return null; }
+      }).filter(Boolean);
+      if (!media.has(u.href)) {
+        media.set(u.href, { url: u.href, type: item?.type || type, ...((item?.quality || qualityLabel) ? { quality: item?.quality || qualityLabel } : {}), ...(fmts.length ? { formats: fmts } : {}) });
+      }
     } catch { /* skip */ }
   };
 
@@ -269,7 +369,7 @@ export async function extractMedia(rawUrl, origin) {
       title = fx.title || title;
       author = fx.author || author;
       thumbnail = fx.thumbnail || thumbnail;
-      for (const item of fx.media) addMedia(item.url, item.type, item.quality);
+      for (const item of fx.media) addMedia(item);
     }
   }
   if (platform === "youtube") {
@@ -292,7 +392,32 @@ export async function extractMedia(rawUrl, origin) {
     addMedia(meta["og:video:secure_url"] || meta["og:video:url"] || meta["og:video"], "video");
     addMedia(meta["twitter:player:stream"], "video");
     if (!media.size && meta["og:image"]) addMedia(meta["og:image"], "image");
-    for (const item of findMediaInHtml(page.text)) addMedia(item.url, item.type, item.quality);
+    const htmlMedia = findMediaInHtml(page.text);
+    if (platform === "tiktok") {
+      const vids = htmlMedia.filter((i) => i.type === "video");
+      if (vids.length) {
+        for (const [k, v] of media) if (v.type === "video") media.delete(k);
+        const formats = vids.map((v, idx) => makeVariant({ url: v.url, label: `variant ${idx + 1}` })).filter(Boolean)
+          .sort((a, b) => variantScore(b) - variantScore(a));
+        addMedia({ url: formats[0].url, type: "video", quality: formats[0].label, formats });
+      }
+      for (const item of htmlMedia.filter((i) => i.type !== "video")) addMedia(item);
+    } else {
+      // Group X variants of the same video id into one item with formats.
+      const groups = new Map();
+      for (const item of htmlMedia) {
+        const m = item.type === "video" && item.url.match(/\/(?:ext_tw_video|amplify_video)\/(\d+)\//);
+        if (m) {
+          if (!groups.has(m[1])) groups.set(m[1], []);
+          groups.get(m[1]).push(item);
+        } else addMedia(item);
+      }
+      for (const items of groups.values()) {
+        const formats = items.map((v) => makeVariant({ url: v.url })).filter(Boolean)
+          .sort((a, b) => variantScore(b) - variantScore(a));
+        addMedia({ url: formats[0].url, type: "video", quality: formats[0].label, formats });
+      }
+    }
   } catch (e) {
     notes.push(`Page fetch failed: ${e.message}`);
   }
@@ -301,11 +426,14 @@ export async function extractMedia(rawUrl, origin) {
   if (platform === "x" && !media.size) notes.push("X often serves a login wall to datacenter IPs; no video variant found in the public page.");
   if (!media.size) notes.push("No direct media URL found. The post may be private, login-walled, or the platform blocked the request.");
 
-  const list = [...media.values()].map((item) => ({
-    ...item,
-    download_url: origin ? `${origin}/download?src=${encodeURIComponent(input.href)}&u=${encodeURIComponent(item.url)}` : null,
-  }));
-  return { platform, source_url: input.href, final_url: finalUrl, title, author, thumbnail, media: list, notes };
+  const list = [...media.values()].map((item) => {
+    const selected = applyQuality(item, q);
+    return {
+      ...selected,
+      download_url: origin ? `${origin}/download?src=${encodeURIComponent(input.href)}&u=${encodeURIComponent(selected.url)}&quality=${encodeURIComponent(String(q))}` : null,
+    };
+  });
+  return { platform, source_url: input.href, final_url: finalUrl, title, author, thumbnail, quality: q, media: list, notes };
 }
 
 async function handleDownload(url) {
@@ -321,7 +449,7 @@ async function handleDownload(url) {
       cookie = page.cookies || "";
     } catch { /* cookies optional */ }
     try {
-      const extracted = await extractMedia(source.href, null);
+      const extracted = await extractMedia(source.href, null, url.searchParams.get("quality") || undefined);
       const items = extracted.media || [];
       const exact = items.find((i) => i.url === targetRaw);
       const best = exact || items.find((i) => i.type === "video") || items[0];
@@ -359,15 +487,27 @@ async function handleDownload(url) {
   });
 }
 
+const QUALITY_SCHEMA = {
+  description: "best (default), smallest, or a target like 1080, 720, 480, 360 (short side, so 720 = 720x1280 portrait). Numeric height also accepted.",
+  anyOf: [
+    { type: "string", enum: ["best", "smallest", "1080", "720", "480", "360"] },
+    { type: "number" },
+  ],
+};
 const TOOLS = [
   {
     name: "extract_media",
-    description: "Extract direct media URLs (video/image), title, author and thumbnail from a public TikTok, X, LinkedIn, Instagram, Facebook, YouTube, Threads or Pinterest link. Public content only.",
-    inputSchema: { type: "object", properties: { url: { type: "string", description: "Social post URL" } }, required: ["url"] },
+    description: "Extract direct media URLs (video/image), title, author and thumbnail from a public TikTok, X, LinkedIn, Instagram, Facebook, YouTube, Threads or Pinterest link. Each media item lists formats/variants when known; quality selects which variant url points to. Public content only.",
+    inputSchema: { type: "object", properties: { url: { type: "string", description: "Social post URL" }, quality: QUALITY_SCHEMA }, required: ["url"] },
   },
   {
     name: "download_media",
-    description: "Same as extract_media, plus a proxied download_url per media item that streams the file with content-disposition so the caller can fetch and attach it.",
+    description: "Same as extract_media, plus a proxied download_url per media item that streams the selected quality file with content-disposition so the caller can fetch and attach it.",
+    inputSchema: { type: "object", properties: { url: { type: "string", description: "Social post URL" }, quality: QUALITY_SCHEMA }, required: ["url"] },
+  },
+  {
+    name: "list_formats",
+    description: "List available quality formats/variants for a public social link (url, width, height, bitrate, label per variant) without downloading.",
     inputSchema: { type: "object", properties: { url: { type: "string", description: "Social post URL" } }, required: ["url"] },
   },
 ];
@@ -385,7 +525,7 @@ async function handleMcp(request, origin) {
     return reply({
       protocolVersion: params?.protocolVersion || "2025-03-26",
       capabilities: { tools: {} },
-      serverInfo: { name: "social-scrape", version: "1.0.0" },
+      serverInfo: { name: "social-scrape", version: "1.1.0" },
     });
   }
   if (method === "notifications/initialized" || method === "ping") {
@@ -400,7 +540,15 @@ async function handleMcp(request, origin) {
     }
     if (!url) return reply({ content: [{ type: "text", text: "Missing required argument: url" }], isError: true });
     try {
-      const result = await extractMedia(url, origin);
+      const quality = params?.arguments?.quality;
+      let result = await extractMedia(url, name === "list_formats" ? null : origin, quality);
+      if (name === "list_formats") {
+        result = {
+          platform: result.platform, source_url: result.source_url, title: result.title, author: result.author,
+          formats: result.media.flatMap((item, media_index) => (item.formats || []).map((f) => ({ media_index, type: item.type, ...f }))),
+          notes: result.notes,
+        };
+      }
       return reply({ content: [{ type: "text", text: JSON.stringify(result, null, 2) }], structuredContent: result });
     } catch (e) {
       return reply({ content: [{ type: "text", text: `Error: ${e.message}` }], isError: true });

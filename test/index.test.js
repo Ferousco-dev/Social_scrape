@@ -101,3 +101,65 @@ test("vxtwitter parsing", () => {
   const fallback = parseVxTwitter({ mediaURLs: ["https://video.twimg.com/x.mp4"] });
   assert.equal(fallback.media[0].type, "video");
 });
+
+import { normalizeQuality, selectVariant, applyQuality, makeVariant, dimsFromUrl } from "../src/index.js";
+
+const FORMATS = [
+  { url: "https://video.twimg.com/vid/avc1/1080x1920/a.mp4", type: "video", width: 1080, height: 1920, bitrate: 4000000, label: "1080x1920" },
+  { url: "https://video.twimg.com/vid/avc1/720x1280/b.mp4", type: "video", width: 720, height: 1280, bitrate: 2000000, label: "720x1280" },
+  { url: "https://video.twimg.com/vid/avc1/480x854/c.mp4", type: "video", width: 480, height: 854, bitrate: 900000, label: "480x854" },
+  { url: "https://video.twimg.com/vid/avc1/360x640/d.mp4", type: "video", width: 360, height: 640, bitrate: 500000, label: "360x640" },
+];
+
+test("quality normalization", () => {
+  assert.equal(normalizeQuality(undefined), "best");
+  assert.equal(normalizeQuality("720p"), 720);
+  assert.equal(normalizeQuality(480), 480);
+  assert.equal(normalizeQuality("smallest"), "smallest");
+  assert.equal(normalizeQuality("nonsense"), "best");
+});
+
+test("variant selection by quality", () => {
+  assert.equal(selectVariant(FORMATS, "best").width, 1080);
+  assert.equal(selectVariant(FORMATS, undefined).width, 1080);
+  assert.equal(selectVariant(FORMATS, "smallest").width, 360);
+  assert.equal(selectVariant(FORMATS, "720").width, 720);
+  assert.equal(selectVariant(FORMATS, 480).width, 480);
+  assert.equal(selectVariant(FORMATS, "600").width, 480);
+  assert.equal(selectVariant(FORMATS, "240").width, 360);
+  assert.equal(selectVariant(FORMATS, "2160").width, 1080);
+});
+
+test("applyQuality marks selected and points url at it", () => {
+  const item = applyQuality({ url: FORMATS[0].url, type: "video", formats: FORMATS }, "480");
+  assert.equal(item.url, FORMATS[2].url);
+  assert.equal(item.quality, "480x854");
+  assert.equal(item.formats.filter((f) => f.selected).length, 1);
+  assert.equal(item.formats[2].selected, true);
+});
+
+test("dims and bitrate from url", () => {
+  assert.deepEqual(dimsFromUrl("https://video.twimg.com/amplify_video/1/vid/avc1/720x1280/x.mp4?tag=12"), { width: 720, height: 1280 });
+  const tt = makeVariant({ url: "https://v16.tiktokcdn.com/video/tos/x/?bt=1213&mime_type=video_mp4" });
+  assert.equal(tt.bitrate, 1213000);
+  assert.equal(tt.label, "1213kbps");
+});
+
+test("syndication and fx keep all variants", () => {
+  const syn = parseSyndication({ mediaDetails: [{ type: "video", video_info: { variants: [
+    { bitrate: 832000, content_type: "video/mp4", url: "https://video.twimg.com/ext_tw_video/1/pu/vid/480x854/low.mp4" },
+    { bitrate: 2176000, content_type: "video/mp4", url: "https://video.twimg.com/ext_tw_video/1/pu/vid/720x1280/high.mp4" },
+  ] } }] });
+  assert.equal(syn.media[0].formats.length, 2);
+  assert.equal(syn.media[0].formats[0].label, "720x1280");
+  const fx = parseFxTwitter({ tweet: { media: { videos: [{
+    url: "https://video.twimg.com/amplify_video/1/vid/avc1/1080x1920/a.mp4", width: 1080, height: 1920,
+    formats: [
+      { container: "mp4", bitrate: 4000000, url: "https://video.twimg.com/amplify_video/1/vid/avc1/1080x1920/a.mp4" },
+      { container: "mp4", bitrate: 900000, url: "https://video.twimg.com/amplify_video/1/vid/avc1/480x854/c.mp4" },
+      { container: "m3u8", url: "https://video.twimg.com/amplify_video/1/pl/x.m3u8" },
+    ],
+  }] } } });
+  assert.equal(fx.media[0].formats.length, 2);
+  assert.equal(selectVariant(fx.media[0].formats, "480").width, 480);
+});
