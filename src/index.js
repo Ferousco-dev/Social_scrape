@@ -112,6 +112,135 @@ async function tryOEmbed(endpoint) {
   } catch { return null; }
 }
 
+// --- X / Twitter public fallbacks ---
+export function parseXStatus(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const m = u.pathname.match(/\/(?:([^/]+)\/)?status(?:es)?\/(\d+)/);
+    if (!m) return null;
+    return { user: m[1] && m[1] !== "i" ? m[1] : null, id: m[2] };
+  } catch { return null; }
+}
+
+export function syndicationToken(id) {
+  return ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, "");
+}
+
+function bestMp4Variants(variants) {
+  return (variants || [])
+    .filter((v) => v && v.url && (!v.content_type || v.content_type.includes("mp4")) && !String(v.url).includes(".m3u8"))
+    .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+}
+
+export function parseSyndication(data) {
+  const out = { title: null, author: null, thumbnail: null, media: [] };
+  if (!data || typeof data !== "object") return out;
+  out.title = data.text || null;
+  out.author = data.user?.name || data.user?.screen_name || null;
+  for (const item of data.mediaDetails || []) {
+    if (item.type === "video" || item.type === "animated_gif") {
+      const variants = bestMp4Variants(item.video_info?.variants);
+      if (variants.length) {
+        out.media.push({ url: variants[0].url, type: "video", quality: variants[0].bitrate ? `${Math.round(variants[0].bitrate / 1000)}kbps` : undefined });
+        out.thumbnail = out.thumbnail || item.media_url_https || null;
+      }
+    } else if (item.media_url_https) {
+      out.media.push({ url: item.media_url_https, type: "image" });
+      out.thumbnail = out.thumbnail || item.media_url_https;
+    }
+  }
+  if (!out.media.length && data.video?.variants) {
+    const variants = bestMp4Variants(data.video.variants);
+    if (variants.length) out.media.push({ url: variants[0].url, type: "video", quality: variants[0].bitrate ? `${Math.round(variants[0].bitrate / 1000)}kbps` : undefined });
+  }
+  for (const photo of data.photos || []) {
+    const url = typeof photo === "string" ? photo : photo.url;
+    if (url && !out.media.some((m) => m.url === url)) out.media.push({ url, type: "image" });
+    out.thumbnail = out.thumbnail || url || null;
+  }
+  return out;
+}
+
+export function parseFxTwitter(data) {
+  const out = { title: null, author: null, thumbnail: null, media: [] };
+  const tweet = data?.tweet || data;
+  if (!tweet || typeof tweet !== "object") return out;
+  out.title = tweet.text || null;
+  out.author = tweet.author?.name || tweet.author?.screen_name || null;
+  const media = tweet.media || {};
+  for (const v of media.videos || []) {
+    if (v.url) out.media.push({ url: v.url, type: "video", quality: v.width && v.height ? `${v.width}x${v.height}` : undefined });
+    out.thumbnail = out.thumbnail || v.thumbnail_url || null;
+  }
+  for (const ph of media.photos || []) {
+    if (ph.url) out.media.push({ url: ph.url, type: "image" });
+    out.thumbnail = out.thumbnail || ph.url || null;
+  }
+  if (!out.media.length) {
+    for (const item of media.all || []) {
+      if (!item.url) continue;
+      out.media.push({ url: item.url, type: item.type === "photo" ? "image" : "video" });
+      out.thumbnail = out.thumbnail || item.thumbnail_url || null;
+    }
+  }
+  return out;
+}
+
+export function parseVxTwitter(data) {
+  const out = { title: null, author: null, thumbnail: null, media: [] };
+  if (!data || typeof data !== "object") return out;
+  out.title = data.text || null;
+  out.author = data.user_name || data.user_screen_name || null;
+  for (const item of data.media_extended || []) {
+    if (!item.url) continue;
+    const type = item.type === "image" ? "image" : "video";
+    out.media.push({ url: item.url, type, quality: item.size?.width && item.size?.height ? `${item.size.width}x${item.size.height}` : undefined });
+    out.thumbnail = out.thumbnail || item.thumbnail_url || (type === "image" ? item.url : null);
+  }
+  if (!out.media.length) {
+    for (const url of data.mediaURLs || []) {
+      out.media.push({ url, type: /\.(mp4|mov|webm)(\?|$)/i.test(url) ? "video" : "image" });
+    }
+  }
+  return out;
+}
+
+async function fetchJson(url) {
+  try {
+    const r = await fetchText(url, "application/json");
+    let data = null;
+    try { data = JSON.parse(r.text); } catch { /* non-json */ }
+    return { status: r.status, data };
+  } catch (e) {
+    return { status: 0, data: null, error: e.message };
+  }
+}
+
+async function tryXFallbacks(input, notes) {
+  const parsed = parseXStatus(input.href);
+  if (!parsed) return null;
+  const { user, id } = parsed;
+  const attempts = [
+    ["syndication", `https://cdn.syndication.twimg.com/tweet-result?id=${id}&lang=en&token=${syndicationToken(id)}`, parseSyndication],
+    ...(user ? [["fxtwitter", `https://api.fxtwitter.com/${encodeURIComponent(user)}/status/${id}`, parseFxTwitter]] : []),
+    ["vxtwitter", `https://api.vxtwitter.com/${user ? encodeURIComponent(user) + "/" : ""}status/${id}`, parseVxTwitter],
+  ];
+  for (const [name, url, parse] of attempts) {
+    const { status, data, error } = await fetchJson(url);
+    if (status === 200 && data) {
+      const result = parse(data);
+      if (result.media.length) {
+        notes.push(`X media via ${name} fallback.`);
+        return result;
+      }
+      notes.push(`X ${name} fallback returned no media.`);
+    } else {
+      notes.push(`X ${name} fallback returned HTTP ${status || "error"}${error ? `: ${error}` : ""}.`);
+    }
+  }
+  return null;
+}
+
 export async function extractMedia(rawUrl, origin) {
   const input = assertSafeUrl(rawUrl);
   const platform = detectPlatform(input.hostname);
@@ -134,6 +263,15 @@ export async function extractMedia(rawUrl, origin) {
     const oe = await tryOEmbed(`https://publish.twitter.com/oembed?url=${encodeURIComponent(input.href)}&omit_script=1`);
     if (oe) { author = oe.author_name || author; }
   }
+  if (platform === "x") {
+    const fx = await tryXFallbacks(input, notes);
+    if (fx) {
+      title = fx.title || title;
+      author = fx.author || author;
+      thumbnail = fx.thumbnail || thumbnail;
+      for (const item of fx.media) addMedia(item.url, item.type, item.quality);
+    }
+  }
   if (platform === "youtube") {
     const oe = await tryOEmbed(`https://www.youtube.com/oembed?url=${encodeURIComponent(input.href)}&format=json`);
     if (oe) { title = oe.title || title; author = oe.author_name || author; thumbnail = oe.thumbnail_url || thumbnail; }
@@ -141,7 +279,9 @@ export async function extractMedia(rawUrl, origin) {
   }
 
   let finalUrl = input.href;
-  try {
+  if (platform === "x" && media.size) {
+    // fallback already found media; skip login-walled page fetch
+  } else try {
     const page = await fetchText(input.href);
     finalUrl = page.finalUrl || input.href;
     if (page.status >= 400) notes.push(`Page fetch returned HTTP ${page.status}; platform may be blocking datacenter requests or the post is private.`);
@@ -176,16 +316,17 @@ async function handleDownload(url) {
   let targetRaw = url.searchParams.get("u") || "";
   if (src) {
     const source = assertSafeUrl(src);
-    const page = await fetchText(source.href);
-    cookie = page.cookies || "";
-    const meta = parseMeta(page.text);
-    const candidates = [
-      ...findMediaInHtml(page.text).filter((i) => i.type === "video").map((i) => i.url),
-      meta["og:video:secure_url"] || meta["og:video"],
-      ...findMediaInHtml(page.text).map((i) => i.url),
-      meta["og:image"],
-    ].filter(Boolean);
-    if (candidates.length) targetRaw = candidates[0];
+    try {
+      const page = await fetchText(source.href);
+      cookie = page.cookies || "";
+    } catch { /* cookies optional */ }
+    try {
+      const extracted = await extractMedia(source.href, null);
+      const items = extracted.media || [];
+      const exact = items.find((i) => i.url === targetRaw);
+      const best = exact || items.find((i) => i.type === "video") || items[0];
+      if (best) targetRaw = best.url;
+    } catch { /* keep supplied target */ }
   }
   const target = assertSafeUrl(targetRaw);
   if (!isMediaHost(target.hostname)) {
@@ -196,7 +337,7 @@ async function handleDownload(url) {
     headers: {
       "user-agent": UA,
       accept: "video/*,image/*,*/*;q=0.8",
-      referer: target.hostname.includes("tiktok") ? "https://www.tiktok.com/" : "https://www.google.com/",
+      referer: target.hostname.includes("tiktok") ? "https://www.tiktok.com/" : target.hostname.endsWith("twimg.com") ? "https://x.com/" : "https://www.google.com/",
       ...(cookie ? { cookie } : {}),
     },
     signal: AbortSignal.timeout(30000),

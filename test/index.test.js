@@ -46,3 +46,58 @@ test("media in html", () => {
   assert.ok(found.some((f) => f.type === "video" && f.url.includes("twimg.com")));
   assert.ok(found.some((f) => f.type === "image"));
 });
+
+import { parseXStatus, syndicationToken, parseSyndication, parseFxTwitter, parseVxTwitter } from "../src/index.js";
+
+test("x status parsing and syndication token", () => {
+  assert.deepEqual(parseXStatus("https://x.com/willismallz/status/2135475714430292441"), { user: "willismallz", id: "2135475714430292441" });
+  assert.deepEqual(parseXStatus("https://twitter.com/i/status/123"), { user: null, id: "123" });
+  assert.equal(parseXStatus("https://x.com/home"), null);
+  const token = syndicationToken("2135475714430292441");
+  assert.ok(token.length > 3 && !token.includes(".") && !token.includes("0"));
+});
+
+test("syndication parsing picks highest bitrate mp4", () => {
+  const r = parseSyndication({
+    text: "hello", user: { name: "Will", screen_name: "willismallz" },
+    mediaDetails: [{
+      type: "video", media_url_https: "https://pbs.twimg.com/ext_tw_video_thumb/1.jpg",
+      video_info: { variants: [
+        { bitrate: 832000, content_type: "video/mp4", url: "https://video.twimg.com/low.mp4" },
+        { content_type: "application/x-mpegURL", url: "https://video.twimg.com/stream.m3u8" },
+        { bitrate: 2176000, content_type: "video/mp4", url: "https://video.twimg.com/high.mp4" },
+      ]},
+    }, { type: "photo", media_url_https: "https://pbs.twimg.com/media/abc.jpg" }],
+  });
+  assert.equal(r.author, "Will");
+  assert.equal(r.title, "hello");
+  assert.equal(r.media[0].url, "https://video.twimg.com/high.mp4");
+  assert.equal(r.media[0].quality, "2176kbps");
+  assert.equal(r.media[1].type, "image");
+  assert.ok(r.thumbnail.includes("pbs.twimg.com"));
+});
+
+test("fxtwitter parsing", () => {
+  const r = parseFxTwitter({ code: 200, tweet: {
+    text: "a clip", author: { name: "Will", screen_name: "willismallz" },
+    media: {
+      videos: [{ url: "https://video.twimg.com/v.mp4", thumbnail_url: "https://pbs.twimg.com/t.jpg", width: 720, height: 1280 }],
+      photos: [{ url: "https://pbs.twimg.com/media/p.jpg" }],
+    },
+  }});
+  assert.equal(r.media.length, 2);
+  assert.equal(r.media[0].type, "video");
+  assert.equal(r.media[0].quality, "720x1280");
+  assert.equal(r.author, "Will");
+});
+
+test("vxtwitter parsing", () => {
+  const r = parseVxTwitter({
+    text: "a clip", user_name: "Will",
+    media_extended: [{ type: "video", url: "https://video.twimg.com/v.mp4", thumbnail_url: "https://pbs.twimg.com/t.jpg", size: { width: 720, height: 1280 } }],
+  });
+  assert.equal(r.media[0].url, "https://video.twimg.com/v.mp4");
+  assert.equal(r.media[0].type, "video");
+  const fallback = parseVxTwitter({ mediaURLs: ["https://video.twimg.com/x.mp4"] });
+  assert.equal(fallback.media[0].type, "video");
+});

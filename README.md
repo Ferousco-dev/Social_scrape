@@ -26,8 +26,10 @@ the Worker proxy, and attaches it in chat.
 
 ## Supported platforms
 
-TikTok (public oEmbed plus page parse for playAddr), X/Twitter (oEmbed plus
-page parse for video variants and images), LinkedIn, Instagram, Facebook,
+TikTok (public oEmbed plus page parse for playAddr), X/Twitter (oEmbed, then
+public fallbacks in order: Twitter syndication endpoint with computed token,
+FxTwitter API, VxTwitter API, then page parse for video variants and images;
+mp4 variants sorted by bitrate, media from video.twimg.com / pbs.twimg.com), LinkedIn, Instagram, Facebook,
 Threads, Pinterest (og:video / og:image / twitter:player:stream meta parse),
 YouTube (metadata and thumbnail only, no stream extraction).
 
@@ -36,7 +38,9 @@ YouTube (metadata and thumbnail only, no stream extraction).
 - Public content only. No login bypass, no private posts, no DRM circumvention.
 - LinkedIn usually requires login and often blocks scraping; expect metadata
   at best.
-- X often serves a login wall to datacenter IPs; video extraction is hit or miss.
+- X often serves a login wall to datacenter IPs; syndication, FxTwitter and
+  VxTwitter public fallbacks cover most public posts, but any of them can
+  rate limit or block, and private or age-gated posts stay out of reach.
 - Instagram and Facebook frequently block datacenter requests.
 - Short links (vm.tiktok.com, t.co, pin.it) are followed via redirects.
 - SSRF guard: http/https only, IP and localhost hosts blocked, page fetch
