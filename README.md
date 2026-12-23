@@ -1,14 +1,47 @@
-# Social_scrape
+<h1 align="center">social scrape</h1>
 
-Send a TikTok, LinkedIn, X or other social link, get the media file back.
+<p align="center">
+  <img alt="Cloudflare Workers" src="https://img.shields.io/badge/Cloudflare-Workers-F38020?logo=cloudflare&logoColor=white">
+  <img alt="MCP" src="https://img.shields.io/badge/MCP-Streamable_HTTP-000000">
+  <img alt="JavaScript" src="https://img.shields.io/badge/JavaScript-ES_modules-F7DF1E?logo=javascript&logoColor=black">
+  <img alt="14 tests" src="https://img.shields.io/badge/tests-14_passing-0A2457">
+  <img alt="MIT" src="https://img.shields.io/badge/license-MIT-blue">
+</p>
 
-Repo: https://github.com/Ferousco-dev/Social_scrape
-Live Worker: https://social-scrape.ferouslos6.workers.dev
-MCP endpoint: https://social-scrape.ferouslos6.workers.dev/mcp
+<p align="center"><b>Send a social link. Get the media file back.</b></p>
 
-A Cloudflare Worker that is also an MCP server (Streamable HTTP). Muse calls it,
-extracts direct media URLs from the public post page, downloads the file through
-the Worker proxy, and attaches it in chat.
+TikTok, X, LinkedIn, Instagram and the rest all make saving a public video
+harder than it should be. social scrape is a Cloudflare Worker that is also an
+MCP server: an agent sends it a post link, it extracts the direct media URLs
+at the quality you asked for, and streams the file back through its own proxy
+so the agent can attach it in chat.
+
+<p align="center">
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#mcp-tools">MCP tools</a> ·
+  <a href="#supported-platforms">Platforms</a> ·
+  <a href="#honest-limits">Limits</a> ·
+  <a href="#local-dev">Local dev</a>
+</p>
+
+<sub>Public posts only. No login bypass, no private content, no DRM.</sub>
+
+## How it works
+
+1. **You send a link.** A TikTok, X, LinkedIn or other social post URL, short
+   links included.
+2. **The Worker extracts.** Public oEmbed, page meta tags, and platform
+   fallbacks (Twitter syndication, FxTwitter, VxTwitter for X) find the direct
+   media URLs and every quality variant on offer.
+3. **You pick the quality.** `best`, `1080`, `720`, `480`, `360` or
+   `smallest`. No quality named means best.
+4. **The file streams back.** The download proxy re-extracts inside the
+   Worker, which signed CDN URLs require, and serves the file as an
+   attachment.
+
+Deploy your own copy, then point your MCP client at
+`https://<your-worker>.workers.dev/mcp`. No live endpoint is published here
+on purpose: whoever deploys it owns the endpoint.
 
 ## Endpoints
 
