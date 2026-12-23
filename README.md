@@ -114,3 +114,6 @@ No secrets in this repo. `wrangler.toml` carries no account id.
 ## License
 
 MIT
+
+The Muse mark in the header badge belongs to Meta. It is shown only to
+indicate that this MCP server connects to Muse.
