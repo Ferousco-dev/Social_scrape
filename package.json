@@ -1,0 +1,1 @@
+{"description":"Cloudflare Worker MCP server that extracts direct media URLs from public social links","license":"MIT","name":"social-scrape","private":true,"scripts":{"deploy":"wrangler deploy","dev":"wrangler dev","test":"node --test"},"type":"module","version":"1.0.0"}
